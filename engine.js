@@ -12,7 +12,16 @@ export function ready() {
 }
 
 export const AUDIO = /\.(mp3|m4a|m4b|mp4|aac|flac|wav|ogg|oga|opus|aif|aiff|wma)$/i;
-const MP4 = /\.(m4a|m4b|mp4)$/i;
+
+// Files are often named wrongly, such as an M4B audiobook called .mp3, so look inside.
+async function kindOf(file) {
+  const h = await u8(file.slice(0, 12)); if (h.length < 12) return '';
+  if (['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide'].includes(cc(h, 4))) return 'mp4';
+  if (h[0] === 255 && (h[1] & 0xe0) === 0xe0 && (h[1] & 6)) return 'mp3';
+  if (h[0] === 73 && h[1] === 68 && h[2] === 51) { const at = await id3Size(file), n = await u8(file.slice(at, at + 4)); return n[0] === 255 && (n[1] & 0xe0) === 0xe0 && (n[1] & 6) ? 'mp3' : ''; }
+  return '';
+}
+const mp4Name = n => /\.(m4a|m4b|mp4)$/i.test(n) ? n : n.replace(/\.[^.]*$/, '') + '.m4a';
 
 // Names of the extra tags that have no standard slot. SERIES and SERIES-PART are the
 // names Audiobookshelf reads; USERLABELS holds this app's own labels.
@@ -46,7 +55,7 @@ async function mp4Mini(file) {
   const atoms = await topAtoms(file);
   if (!atoms.some(a => a.type === 'moov')) throw new Error('This file looks damaged, so it was left alone.');
   const stub = new Uint8Array(16); put32(stub, 0, 16); stub.set([109, 100, 97, 116], 4);
-  return { atoms, blob: new File(atoms.map(a => a.type === 'mdat' ? stub : file.slice(a.at, a.at + a.size)), file.name) };
+  return { atoms, blob: new File(atoms.map(a => a.type === 'mdat' ? stub : file.slice(a.at, a.at + a.size)), mp4Name(file.name)) };
 }
 function offsetTables(b, from, to, out = []) {
   for (let at = from; at + 8 <= to;) {
@@ -141,7 +150,7 @@ function collect(a) {
 }
 export async function read(file) {
   const t = await ready();
-  const src = MP4.test(file.name) ? (await mp4Mini(file)).blob : file;
+  const src = await kindOf(file) === 'mp4' ? (await mp4Mini(file)).blob : file;
   const a = await t.open(src);
   try { return collect(a); } finally { a.dispose(); }
 }
@@ -150,12 +159,24 @@ export async function read(file) {
    edit = { set: { title: ['…'], labels: […] }, cover: undefined (keep) | null (remove) | { data, mime } }
    Returns a new Blob. The original file is never touched here. */
 export async function build(file, edit) {
+  const kind = file.size > cfg.bigFile ? await kindOf(file) : '';
+  if (kind) {
+    try { return await make(file, edit, kind); }
+    catch (x) { if (file.size > cfg.fullLimit) throw plain(x); console.warn('Editing in pieces did not work, using the whole file.', x); }
+  }
+  if (file.size > cfg.fullLimit) throw new Error('This file is unusual and too large to edit safely on a phone. It was not changed.');
+  try { return await make(file, edit, 'full'); } catch (x) { throw plain(x); }
+}
+function plain(x) {
+  if (x?.name !== 'TagLibError') return x;
+  const say = { INVALID_FORMAT: 'This file is damaged, or is not really an audio file. It was not changed.', AMBIGUOUS_FORMAT: 'This file is damaged, or is not really an audio file. It was not changed.', OUT_OF_MEMORY: 'The phone ran out of memory for this file. Close other apps and try again.', UNSUPPORTED_OPERATION: 'This file type cannot store that change.' }[x.code];
+  return new Error(say || 'This file could not be edited, so it was not changed.', { cause: x });
+}
+async function make(file, edit, kind) {
   const t = await ready();
-  const big = file.size > cfg.bigFile;
-  let mini = null, kind = 'full';
-  if (big && MP4.test(file.name)) { mini = await mp4Mini(file); kind = 'mp4'; }
-  else if (big && /\.mp3$/i.test(file.name)) { mini = await mp3Mini(file); if (mini) kind = 'mp3'; }
-  if (kind === 'full' && file.size > cfg.fullLimit) throw new Error('This file is too large to edit on a phone.');
+  let mini = null;
+  if (kind === 'mp4') mini = await mp4Mini(file);
+  else if (kind === 'mp3') { mini = await mp3Mini(file); if (!mini) kind = 'full'; }
 
   const a = await t.open(mini ? mini.blob : file, { partial: false });
   let bytes, before;
