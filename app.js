@@ -429,14 +429,14 @@ function openManage() {
 const offline = x => embedded ? 'Online search is switched off in this preview. It works in the installed app.' : !navigator.onLine || x.name === 'TypeError' ? 'No connection to the online database. Check your internet and search again.' : x.message;
 function openFind(q, use) {
   const a = q.book ? (q.album || q.guess.album || q.title) : (q.title || q.guess.title), b = q.artist || q.guess.artist || '';
-  const d = sheet({ title: q.book ? 'Find this book' : 'Find this song', full: true, body: `<form><label class="f"><span>${q.book ? 'Book title' : 'Title'}</span><input id="fa" value="${e(a)}" autocomplete="off"></label><label class="f"><span>${q.book ? 'Author' : 'Artist'}</span><input id="fb" value="${e(b)}" autocomplete="off" enterkeyhint="search"></label><button class="btn">Search</button></form><div id="rs" style="margin-top:14px" aria-live="polite"></div><p class="note" style="margin-top:16px">Results come from ${q.book ? 'Open Library' : 'MusicBrainz, or Apple Music when that is busy'}.${q.book ? ' It does not list narrators, so add those yourself.' : ''}</p>` });
+  const d = sheet({ title: q.book ? 'Find this book' : 'Find this song', full: true, body: `<form><label class="f"><span>${q.book ? 'Book title' : 'Title'}</span><input id="fa" value="${e(a)}" autocomplete="off"></label><label class="f"><span>${q.book ? 'Author' : 'Artist'}</span><input id="fb" value="${e(b)}" autocomplete="off" enterkeyhint="search"></label><button class="btn">Search</button></form><div id="rs" style="margin-top:14px" aria-live="polite"></div><p class="note" style="margin-top:16px">Results come from ${q.book ? 'Apple Books and Open Library' : 'MusicBrainz, or Apple Music when that is busy'}.${q.book ? ' They do not list narrators, so add those yourself.' : ''}</p>` });
   let rs = [];
   const go = async () => {
     const t = $('#fa', d).value.trim(), w = $('#fb', d).value.trim(), box = $('#rs', d); if (!t) return $('#fa', d).focus();
     document.activeElement.blur(); box.innerHTML = '<p class="note">Searching…</p>';
     try {
       rs = q.book ? await lookup.books({ album: t, artist: w }) : await lookup.songs({ title: t, artist: w, album: q.album, dur: q.dur });
-      box.innerHTML = rs.map((r, n) => `<button class="res" data-n="${n}">${result(r, q.book)}</button>`).join('') || '<p class="note">Nothing found. Try a shorter title, or leave one box empty.</p>'; covers(box);
+      box.innerHTML = (rs.loose ? `<p class="note">Nothing matches that ${q.book ? 'author' : 'artist'}, so these match the title only.</p>` : '') + rs.map((r, n) => `<button class="res" data-n="${n}">${result(r, q.book)}</button>`).join('') || '<p class="note">Nothing found. Try a shorter title, or leave one box empty.</p>'; covers(box);
     } catch (x) { box.innerHTML = `<p class="note err">${e(offline(x))}</p>`; }
   };
   $('form', d).onsubmit = ev => { ev.preventDefault(); go(); };

@@ -1,4 +1,4 @@
-// Online details. Songs: MusicBrainz and the Cover Art Archive, with Apple's catalogue as backup. Audiobooks: Open Library.
+// Online details. Songs: MusicBrainz and the Cover Art Archive, with Apple's catalogue as backup. Audiobooks: Apple's audiobook catalogue and Open Library.
 let last = 0, chain = Promise.resolve();
 // MusicBrainz allows one request a second.
 function polite(url) {
@@ -30,7 +30,10 @@ export async function songs(q) {
   if (Date.now() > restUntil) {
     try { const r = await fromMusicBrainz(q); if (r.length && r[0].fit >= .4) return r; } catch (x) { err = x; restUntil = Date.now() + 60000; }
   }
-  try { return await fromApple(q); } catch (x) { throw err || x; }
+  try {
+    const r = await fromApple(q); if (r.length || !q.artist) return r;
+    const t = await fromApple({ ...q, artist: '' }); for (const c of t) c.fit -= .25; t.loose = t.length > 0; return t; // the artist in the file may be wrong
+  } catch (x) { throw err || x; }
 }
 let appleNext = 0;
 async function fromApple({ title, artist, album, dur }) {
@@ -76,15 +79,31 @@ async function fromMusicBrainz({ title, artist, album, dur }) {
   }
   return out.sort((a, b) => b.fit - a.fit).slice(0, 10);
 }
+const cleanTitle = t => t.replace(/\s*[([][^)\]]*(unabridged|abridged|audiobook|edition)[^)\]]*[)\]]/gi, '').replace(/\s*[-,:]?\s*\b(unabridged|abridged)\b\.?/gi, '').trim() || t;
+const short = t => t.split(/\s*[:;]\s/)[0];
+async function openLibrary(title, author) {
+  const r = await fetch('https://openlibrary.org/search.json?limit=12&fields=title,author_name,first_publish_year,cover_i&' + new URLSearchParams({ title, ...(author ? { author } : {}) }));
+  if (!r.ok) throw new Error('The book databases are busy. Try again in a minute.');
+  return ((await r.json()).docs || []).map(b => ({ album: b.title, artist: (b.author_name || []).slice(0, 2).join('; '), date: b.first_publish_year ? String(b.first_publish_year) : '', covers: b.cover_i ? [`https://covers.openlibrary.org/b/id/${b.cover_i}-L.jpg`] : [] }));
+}
+async function appleBooks(title, author) {
+  const r = await fetch('https://itunes.apple.com/search?' + new URLSearchParams({ media: 'audiobook', entity: 'audiobook', limit: 12, term: [title, author].filter(Boolean).join(' ') }));
+  if (!r.ok) throw new Error('The book databases are busy. Try again in a minute.');
+  return ((await r.json()).results || []).filter(b => b.collectionName).map(b => ({ album: cleanTitle(b.collectionName), artist: b.artistName || '', date: (b.releaseDate || '').slice(0, 4), covers: b.artworkUrl100 ? [b.artworkUrl100.replace('100x100bb', '600x600bb'), b.artworkUrl100] : [] }));
+}
+// Returns the matches, best first. loose is true when nothing fits the author and only the title was used.
 export async function books({ album, artist }) {
-  const get = async u => { const r = await fetch('https://openlibrary.org/search.json?limit=12&fields=title,author_name,first_publish_year,cover_i&' + u); if (!r.ok) throw new Error('Open Library is busy. Try again in a minute.'); return (await r.json()).docs || []; };
-  let d = await get(new URLSearchParams({ title: album, ...(artist ? { author: artist } : {}) }));
-  if (!d.length) d = await get(new URLSearchParams({ q: [album, artist].filter(Boolean).join(' ') }));
-  return d.map(b => ({
-    album: b.title, artist: (b.author_name || []).slice(0, 2).join('; '), date: b.first_publish_year ? String(b.first_publish_year) : '', genre: 'Audiobook',
-    covers: b.cover_i ? [`https://covers.openlibrary.org/b/id/${b.cover_i}-L.jpg`] : [],
-    fit: (alike(b.title, album) + (artist ? alike((b.author_name || []).join(' '), artist) : .5)) / 2 + (b.cover_i ? .05 : 0),
-  })).sort((a, b) => b.fit - a.fit);
+  const title = cleanTitle(album);
+  const ask = async author => {
+    const got = await Promise.allSettled([appleBooks(title, author), openLibrary(title, author)]);
+    if (got.every(g => g.status === 'rejected')) throw got[0].reason;
+    return got.flatMap(g => g.value || []);
+  };
+  const score = b => ({ ...b, genre: 'Audiobook', by: artist ? alike(b.artist, artist) : .5, fit: (Math.max(alike(b.album, title), alike(short(b.album), short(title))) + (artist ? alike(b.artist, artist) : .5)) / 2 + (b.covers.length ? .02 : 0) - (/^(summary|workbook|study guide|analysis|conversation|sidekick)\b/i.test(b.album) && !/^(summary|workbook|study)/i.test(title) ? .3 : 0) });
+  let all = (await ask(artist)).map(score), loose = false;
+  if (artist && !all.some(b => b.by >= .5 && b.fit >= .5)) { all = all.concat((await ask('')).map(score)); loose = !all.some(b => b.by >= .5 && b.fit >= .5); }
+  const seen = new Set(), out = all.sort((a, b) => b.fit - a.fit).filter(b => { const k = [norm(b.album), norm(b.artist), b.covers[0]].join('|'); return !seen.has(k) && seen.add(k); }).slice(0, 12);
+  out.loose = loose && out.length > 0; return out;
 }
 export async function image(urls) {
   for (const u of urls) { try { const r = await fetch(u); if (r.ok) return await r.blob(); } catch {} }
