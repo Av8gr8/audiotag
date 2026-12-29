@@ -45,7 +45,14 @@ async function topAtoms(blob) {
     let size = u32(h, 0);
     const type = cc(h, 4);
     if (size === 1) size = u64(h, 8); else if (size === 0) size = blob.size - at;
-    if (size < 8 || at + size > blob.size) throw new Error('This file looks damaged, so it was left alone.');
+    if (size < 8 || at + size > blob.size) {
+      // Audio that ends early: an unfinished download. Keep what is there; its header still states the full length.
+      if (type === 'mdat' && size >= 8) out.push({ type, at, size: blob.size - at, cut: true });
+      // Anything else here is leftovers after the real content, such as an old MP3 tag. Carry it along untouched.
+      else if (out.some(a => a.type === 'moov')) out.push({ type: 'extra', at, size: blob.size - at });
+      else throw new Error('This file looks damaged, so it was left alone.');
+      break;
+    }
     out.push({ type, at, size });
     at += size;
   }
@@ -55,7 +62,7 @@ async function mp4Mini(file) {
   const atoms = await topAtoms(file);
   if (!atoms.some(a => a.type === 'moov')) throw new Error('This file looks damaged, so it was left alone.');
   const stub = new Uint8Array(16); put32(stub, 0, 16); stub.set([109, 100, 97, 116], 4);
-  return { atoms, blob: new File(atoms.map(a => a.type === 'mdat' ? stub : file.slice(a.at, a.at + a.size)), mp4Name(file.name)) };
+  return { atoms, blob: new File(atoms.filter(a => a.type !== 'extra').map(a => a.type === 'mdat' ? stub : file.slice(a.at, a.at + a.size)), mp4Name(file.name)) };
 }
 function offsetTables(b, from, to, out = []) {
   for (let at = from; at + 8 <= to;) {
@@ -77,7 +84,7 @@ async function mp4Rebuild(file, atoms, edited) {
   for (const a of now) {
     if (a.type === 'mdat') {
       const o = oldData[k++];
-      moves.push({ from: o.at, to: o.at + o.size, delta: at - o.at });
+      moves.push({ from: o.at, to: o.cut ? Infinity : o.at + o.size, delta: at - o.at });
       parts.push(file.slice(o.at, o.at + o.size)); at += o.size;
     } else {
       const bytes = edited.slice(a.at, a.at + a.size);
@@ -85,6 +92,7 @@ async function mp4Rebuild(file, atoms, edited) {
       parts.push(bytes); at += a.size;
     }
   }
+  for (const x of atoms) if (x.type === 'extra') { parts.push(file.slice(x.at, x.at + x.size)); at += x.size; }
   if (k !== oldData.length) throw new Error('The audio could not be matched up, so nothing was changed.');
   // Point every chunk at its new position, starting from the original numbers.
   const om = atoms.find(a => a.type === 'moov'), old = await u8(file.slice(om.at, om.at + om.size));
@@ -150,22 +158,22 @@ function collect(a) {
 }
 export async function read(file) {
   const t = await ready();
-  const src = await kindOf(file) === 'mp4' ? (await mp4Mini(file)).blob : file;
-  const a = await t.open(src);
-  try { return collect(a); } finally { a.dispose(); }
+  let mini = null;
+  if (await kindOf(file) === 'mp4') try { mini = await mp4Mini(file); } catch {}
+  const a = await t.open(mini ? mini.blob : file);
+  try { return { ...collect(a), cut: !!mini?.atoms.some(x => x.cut) }; } finally { a.dispose(); }
 }
 
 /* ---------- writing ----------
    edit = { set: { title: ['…'], labels: […] }, cover: undefined (keep) | null (remove) | { data, mime } }
    Returns a new Blob. The original file is never touched here. */
 export async function build(file, edit) {
-  const kind = file.size > cfg.bigFile ? await kindOf(file) : '';
-  if (kind) {
-    try { return await make(file, edit, kind); }
-    catch (x) { if (file.size > cfg.fullLimit) throw plain(x); console.warn('Editing in pieces did not work, using the whole file.', x); }
-  }
-  if (file.size > cfg.fullLimit) throw new Error('This file is unusual and too large to edit safely on a phone. It was not changed.');
-  try { return await make(file, edit, 'full'); } catch (x) { throw plain(x); }
+  const kind = await kindOf(file), big = file.size > cfg.bigFile, whole = file.size <= cfg.fullLimit;
+  // Small files are edited whole, big ones in pieces. If one way does not suit a file, try the other.
+  const ways = [...(kind && big ? [kind] : []), ...(whole ? ['full'] : []), ...(kind === 'mp4' && !big ? [kind] : [])];
+  let err;
+  for (const w of ways) try { return await make(file, edit, w); } catch (x) { console.warn('Could not edit this way:', w, x); err ??= x; }
+  throw err ? plain(err) : new Error('This file is unusual and too large to edit safely on a phone. It was not changed.');
 }
 function plain(x) {
   if (x?.name !== 'TagLibError') return x;

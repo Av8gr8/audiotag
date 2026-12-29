@@ -207,13 +207,13 @@ function clearItems() { for (const i of S.items.values()) i.thumb && URL.revokeO
 async function load(i, fresh) {
   const file = await store.fileOf(i); i.size = file.size; i.mtime = file.lastModified;
   const path = store.pathOf(i); let c = !i.mem && !fresh && await store.get('songs', path);
-  if (!c || c.size !== i.size || c.mtime !== i.mtime) {
+  if (!c || c.v !== 2 || c.size !== i.size || c.mtime !== i.mtime) {
     const r = await engine.read(file);
-    c = { size: i.size, mtime: i.mtime, tags: r.tags, dur: r.dur, rate: r.rate, cover: !!r.cover, thumb: r.cover && await shrink(r.cover, 160, 'image/webp').catch(() => null) };
+    c = { v: 2, size: i.size, mtime: i.mtime, tags: r.tags, dur: r.dur, rate: r.rate, cut: r.cut, cover: !!r.cover, thumb: r.cover && await shrink(r.cover, 160, 'image/webp').catch(() => null) };
     if (!i.mem) store.put('songs', path, c);
   }
   if (i.thumb) URL.revokeObjectURL(i.thumb);
-  Object.assign(i, { tags: c.tags, dur: c.dur, rate: c.rate, hasCover: c.cover, thumb: c.thumb ? URL.createObjectURL(c.thumb) : null });
+  Object.assign(i, { cut: c.cut, tags: c.tags, dur: c.dur, rate: c.rate, hasCover: c.cover, thumb: c.thumb ? URL.createObjectURL(c.thumb) : null });
   for (const l of i.tags.labels) colorOf(l);
 }
 async function shrink(blob, max, type = 'image/jpeg') {
@@ -263,6 +263,12 @@ function progress(title, total) {
   return { step(n, name) { if (d) { $('#pt', d).textContent = `${n} of ${total}: ${name}`; $('.meter i', d).style.width = (n / total * 100) + '%'; } }, get stop() { return stop; }, end() { d?.close(); } };
 }
 
+// One place for the whole outcome, so a "saved" message never covers a "not saved" one.
+function failed(word, list, done, undo) {
+  const d = sheet({ title: `${one(list.length, 'file')} not ${word}`, body: (done ? `<p class="note">The other ${done === 1 ? 'file was' : done + ' files were'} ${word}.</p>` : '') + list.map(([n, why]) => `<div class="rn"><b>${e(n)}</b><s>${e(why)}</s></div>`).join(''), foot: (done ? '<button class="btn two" id="fu">Undo the rest</button>' : '') + '<button class="btn" data-close>OK</button>' });
+  if (done) $('#fu', d).onclick = () => { d.close(); undo(); };
+}
+
 /* ---------- saving ---------- */
 // jobs: [{ item, set, cover }]
 async function save(jobs, word = 'Saved', quiet) {
@@ -279,8 +285,8 @@ async function save(jobs, word = 'Saved', quiet) {
     } catch (x) { console.error(x); fails.push({ item, why: x.message }); }
   }
   p.end(); list();
-  if (fails.length) sheet({ title: `${one(fails.length, 'file')} not saved`, body: fails.map(f => `<div class="rn"><b>${e(f.item.name)}</b><s>${e(f.why)}</s></div>`).join('') });
-  if (undo.length && !quiet) toast(`${word} ${one(undo.length, 'file')}.`, 'Undo', () => save(undo, 'Restored', false));
+  if (fails.length) failed('saved', fails.map(f => [f.item.name, f.why]), undo.length, () => save(undo, 'Restored', false));
+  else if (undo.length && !quiet) toast(`${word} ${one(undo.length, 'file')}.`, 'Undo', () => save(undo, 'Restored', false));
   return !fails.length;
 }
 
@@ -335,7 +341,7 @@ function openEditor(items, opt = {}) {
     ${rows(f.main)}
     ${rows(f.more) ? `<details ${f.more.flat(2).some(k => st[k] != null) ? 'open' : ''}><summary>More details ${ic('down')}</summary>${rows(f.more)}</details>` : ''}
     <h3 class="sec">Labels</h3><div class="wrap" id="lb"></div><form class="add"><input id="nl" aria-label="New label" placeholder="New label" maxlength="40" autocomplete="off" enterkeyhint="done"><button class="btn two">Add</button></form>
-    ${single ? `<h3 class="sec">File</h3><p class="note" style="overflow-wrap:anywhere">${e([it.name.split('.').pop().toUpperCase(), it.dur && time(it.dur), it.rate && it.rate + ' kbps', size(it.size), it.dir && 'in ' + it.dir].filter(Boolean).join(', '))}</p><button class="text" data-a="rename">Rename file</button>`
+    ${single ? `<h3 class="sec">File</h3><p class="note" style="overflow-wrap:anywhere">${e([it.name.split('.').pop().toUpperCase(), it.dur && time(it.dur), it.rate && it.rate + ' kbps', size(it.size), it.dir && 'in ' + it.dir].filter(Boolean).join(', '))}</p>${it.cut ? '<p class="note err" style="margin-top:8px">The audio in this file stops early. It may be an unfinished download. You can still edit its details.</p>' : ''}<button class="text" data-a="rename">Rename file</button>`
       : `<details class="files"><summary>${items.length} files ${ic('down')}</summary>${items.map(i => `<button data-open="${i.id}"><span>${e(i.name)}</span>${ic('next')}</button>`).join('')}</details>`}${lists}`;
     drawArt(); drawLabels(); check();
     $('form', body).onsubmit = ev => { ev.preventDefault(); const v = $('#nl', d).value.trim().replace(/;/g, ','); if (!v) return; const ex = allLabels().find(([l]) => l.toLowerCase() === v.toLowerCase())?.[0] || v; colorOf(ex); labels[ex] = 'true'; $('#nl', d).value = ''; drawLabels(); check(); };
@@ -510,8 +516,8 @@ async function renameAll(plan, word) {
     try { await store.rename(i, name); undo.unshift({ i, name: old }); if (kinds[path]) { kinds[store.pathOf(i)] = kinds[path]; delete kinds[path]; } if (!i.mem) { store.del('songs', path); await load(i, true); } } catch (x) { fails.push({ i, why: x.message }); }
   }
   pref.set('kinds', kinds); p.end(); list();
-  if (fails.length) sheet({ title: `${one(fails.length, 'file')} not renamed`, body: fails.map(f => `<div class="rn"><b>${e(f.i.name)}</b><s>${e(f.why)}</s></div>`).join('') });
-  if (undo.length) toast(`${word} ${one(undo.length, 'file')}.`, 'Undo', () => renameAll(undo, 'Restored'));
+  if (fails.length) failed('renamed', fails.map(f => [f.i.name, f.why]), undo.length, () => renameAll(undo, 'Restored'));
+  else if (undo.length) toast(`${word} ${one(undo.length, 'file')}.`, 'Undo', () => renameAll(undo, 'Restored'));
 }
 
 /* ---------- menu ---------- */
