@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AudioTag</title>
+<meta name="claude:search" content="AudioTag, a tag editor for music and audiobook files. Browse a folder, edit titles, artists, albums, authors, narrators, series and cover art, add coloured labels, look up missing details and rename files. Digital camo header, sand and dark olive colours with gold, record sleeves and round stickers. Also: ID3 tag editor, MP3 tagger, M4B audiobook tagger.">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#1d2118">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="splash" aria-hidden="true"><b>AudioTag</b><canvas></canvas></div>
+<script src="splash.js"></script>
+<header id="top"></header>
+<main id="main"></main>
+<div id="bar" hidden></div>
+<div id="toast" popover="manual" role="status"></div>
+<input type="file" id="pickFiles" multiple accept="audio/*,.m4b,.m4a,.mp3,.flac,.ogg,.opus,.wav,.aac" hidden>
+<input type="file" id="pickImage" accept="image/*" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+// Online details. Songs: MusicBrainz and the Cover Art Archive. Audiobooks: Open Library.
+let last = 0, chain = Promise.resolve();
+// MusicBrainz allows one request a second.
+function polite(url) {
+  const run = chain.then(async () => {
+    for (let i = 0; ; i++) {
+      await new Promise(r => setTimeout(r, Math.max(0, last + 1100 - Date.now()))); last = Date.now();
+      const r = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (r.status === 503 && i < 2) { last = Date.now() + 1500; continue; }
+      if (!r.ok) throw new Error('The music database is busy. Try again in a minute.');
+      return r.json();
+    }
+  });
+  chain = run.catch(() => {}); return run;
+}
+const q = s => '"' + s.replace(/[\\"]/g, '\\$&') + '"';
+export const norm = s => (s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export function alike(a, b) {
+  a = norm(a); b = norm(b); if (!a || !b) return 0; if (a === b) return 1;
+  const A = new Set(a.split(' ')), B = new Set(b.split(' ')); let n = 0; for (const w of A) if (B.has(w)) n++;
+  return 2 * n / (A.size + B.size);
+}
+const names = c => (c || []).map(x => x.name + (x.joinphrase || '')).join('');
+const cap = s => s.replace(/(^|[\s-])\p{L}/gu, m => m.toUpperCase());
+
+export async function songs({ title, artist, album, dur }) {
+  const parts = [`recording:${q(title)}`]; if (artist) parts.push(`artist:${q(artist)}`);
+  const get = p => polite('https://musicbrainz.org/ws/2/recording?fmt=json&limit=25&query=' + encodeURIComponent(p));
+  let d = await get(parts.join(' AND '));
+  if (!d.recordings?.length) d = await get([title, artist].filter(Boolean).join(' ').replace(/[+\-!(){}\[\]^"~*?:\\\/&|]/g, ' '));
+  const out = [], seen = new Set();
+  for (const r of d.recordings || []) {
+    const rel = (r.releases || []).map(x => {
+      const g = x['release-group'] || {}, sec = g['secondary-types'] || [];
+      return { x, g, s: (x.status === 'Official' ? 4 : 0) + (g['primary-type'] === 'Album' ? 3 : g['primary-type'] ? 1 : 0) - sec.length * 3 + alike(x.title, album) * 8, d: x.date || '9999' };
+    }).sort((a, b) => b.s - a.s || a.d.localeCompare(b.d))[0];
+    const c = { title: r.title, artist: names(r['artist-credit']), dur: (r.length || 0) / 1000, covers: [] };
+    if (rel) {
+      const m = rel.x.media?.[0], tr = m?.track?.[0];
+      Object.assign(c, {
+        album: rel.x.title, albumArtist: names(rel.x['artist-credit']) || c.artist, date: (rel.x.date || r['first-release-date'] || '').slice(0, 4),
+        trackNumber: /^\d+$/.test(tr?.number) ? tr.number : '', totalTracks: m?.['track-count'] ? String(m['track-count']) : '', discNumber: rel.x.media?.[0]?.position > 1 ? String(m.position) : '',
+        covers: [`https://coverartarchive.org/release/${rel.x.id}/front-500`, rel.g.id && `https://coverartarchive.org/release-group/${rel.g.id}/front-500`].filter(Boolean),
+      });
+    }
+    const g = (r.tags || []).slice().sort((a, b) => b.count - a.count)[0]; c.genre = g ? cap(g.name) : '';
+    c.fit = (alike(c.title, title) + (artist ? alike(c.artist, artist) : .5)) / 2 - (dur && c.dur && Math.abs(dur - c.dur) > 8 ? .3 : 0) + (album ? alike(c.album, album) * .1 : 0) + (rel ? Math.max(0, rel.s) * .01 : 0);
+    const key = [norm(c.title), norm(c.artist), norm(c.album)].join('|'); if (seen.has(key)) continue; seen.add(key); out.push(c);
+  }
+  return out.sort((a, b) => b.fit - a.fit).slice(0, 10);
+}
+export async function books({ album, artist }) {
+  const get = async u => { const r = await fetch('https://openlibrary.org/search.json?limit=12&fields=title,author_name,first_publish_year,cover_i&' + u); if (!r.ok) throw new Error('Open Library is busy. Try again in a minute.'); return (await r.json()).docs || []; };
+  let d = await get(new URLSearchParams({ title: album, ...(artist ? { author: artist } : {}) }));
+  if (!d.length) d = await get(new URLSearchParams({ q: [album, artist].filter(Boolean).join(' ') }));
+  return d.map(b => ({
+    album: b.title, artist: (b.author_name || []).slice(0, 2).join('; '), date: b.first_publish_year ? String(b.first_publish_year) : '', genre: 'Audiobook',
+    covers: b.cover_i ? [`https://covers.openlibrary.org/b/id/${b.cover_i}-L.jpg`] : [],
+    fit: (alike(b.title, album) + (artist ? alike((b.author_name || []).join(' '), artist) : .5)) / 2 + (b.cover_i ? .05 : 0),
+  })).sort((a, b) => b.fit - a.fit);
+}
+export async function image(urls) {
+  for (const u of urls) { try { const r = await fetch(u); if (r.ok) return await r.blob(); } catch {} }
+  return null;
+}
