@@ -1,4 +1,4 @@
-// Online details. Songs: MusicBrainz and the Cover Art Archive. Audiobooks: Open Library.
+// Online details. Songs: MusicBrainz and the Cover Art Archive, with Apple's catalogue as backup. Audiobooks: Open Library.
 let last = 0, chain = Promise.resolve();
 // MusicBrainz allows one request a second.
 function polite(url) {
@@ -6,7 +6,7 @@ function polite(url) {
     for (let i = 0; ; i++) {
       await new Promise(r => setTimeout(r, Math.max(0, last + 1100 - Date.now()))); last = Date.now();
       const r = await fetch(url, { headers: { Accept: 'application/json' } });
-      if (r.status === 503 && i < 2) { last = Date.now() + 1500; continue; }
+      if (r.status === 503 && i < 1) { last = Date.now() + 1000; continue; }
       if (!r.ok) throw new Error('The music database is busy. Try again in a minute.');
       return r.json();
     }
@@ -23,7 +23,34 @@ export function alike(a, b) {
 const names = c => (c || []).map(x => x.name + (x.joinphrase || '')).join('');
 const cap = s => s.replace(/(^|[\s-])\p{L}/gu, m => m.toUpperCase());
 
-export async function songs({ title, artist, album, dur }) {
+// Asks MusicBrainz first. If it is busy or has nothing, asks Apple, and leaves MusicBrainz alone for a minute.
+let restUntil = 0;
+export async function songs(q) {
+  let err;
+  if (Date.now() > restUntil) {
+    try { const r = await fromMusicBrainz(q); if (r.length && r[0].fit >= .4) return r; } catch (x) { err = x; restUntil = Date.now() + 60000; }
+  }
+  try { return await fromApple(q); } catch (x) { throw err || x; }
+}
+let appleNext = 0;
+async function fromApple({ title, artist, album, dur }) {
+  // Apple allows about 20 searches a minute: the first few go straight through, long runs slow down.
+  const now = Date.now(); appleNext = Math.max(appleNext, now - 24000) + 3000;
+  if (appleNext > now) await new Promise(r => setTimeout(r, appleNext - now));
+  const r = await fetch('https://itunes.apple.com/search?' + new URLSearchParams({ media: 'music', entity: 'song', limit: 25, term: [title, artist].filter(Boolean).join(' ') }));
+  if (!r.ok) throw new Error('The music databases are busy. Try again in a minute.');
+  const seen = new Set();
+  return ((await r.json()).results || []).filter(x => x.trackName).map(x => {
+    const c = {
+      title: x.trackName, artist: x.artistName, album: (x.collectionName || '').replace(/ - (Single|EP)$/, ''), albumArtist: x.collectionArtistName || x.artistName, date: (x.releaseDate || '').slice(0, 4),
+      trackNumber: x.trackNumber ? String(x.trackNumber) : '', totalTracks: x.trackCount ? String(x.trackCount) : '', discNumber: x.discCount > 1 ? String(x.discNumber) : '', genre: x.primaryGenreName || '', dur: (x.trackTimeMillis || 0) / 1000,
+      covers: x.artworkUrl100 ? [x.artworkUrl100.replace('100x100bb', '600x600bb'), x.artworkUrl100] : [],
+    };
+    c.fit = (alike(c.title, title) + (artist ? alike(c.artist, artist) : .5)) / 2 - (dur && c.dur && Math.abs(dur - c.dur) > 8 ? .3 : 0) + (album ? alike(c.album, album) * .1 : 0) - (/[([]/.test(c.title) && !/[([]/.test(title) ? .05 : 0);
+    return c;
+  }).filter(c => { const k = [norm(c.title), norm(c.artist), norm(c.album)].join('|'); return !seen.has(k) && seen.add(k); }).sort((a, b) => b.fit - a.fit).slice(0, 10);
+}
+async function fromMusicBrainz({ title, artist, album, dur }) {
   const parts = [`recording:${q(title)}`]; if (artist) parts.push(`artist:${q(artist)}`);
   const get = p => polite('https://musicbrainz.org/ws/2/recording?fmt=json&limit=25&query=' + encodeURIComponent(p));
   let d = await get(parts.join(' AND '));

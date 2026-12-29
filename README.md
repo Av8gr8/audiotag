@@ -12,7 +12,7 @@ A tag editor for music and audiobooks. It runs in Chrome on Android and edits fi
 - Use Chrome 132 or later. Samsung Internet and Firefox can only give you edited copies.
 - Android does not allow a web app to open the whole Download folder or the top level of storage. Use a folder such as Music or Audiobooks.
 - Try it on a copy of a few files first.
-- Your files never leave the phone. "Find details" sends only the title and artist or author to MusicBrainz (songs) or Open Library (audiobooks).
+- Your files never leave the phone. "Find details" sends only the title and artist or author to MusicBrainz or Apple (songs) or Open Library (audiobooks).
 - Labels are saved inside each file, in a tag called `USERLABELS`.
 - Audiobooks: author is saved as artist and album artist, narrator as composer and `NARRATOR`, series as `SERIES` and `SERIES-PART`.
 
